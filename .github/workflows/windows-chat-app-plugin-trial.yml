@@ -1,0 +1,81 @@
+name: Windows chat app plugin trial
+
+on:
+  push:
+    branches: [windows-chat-app-plugin-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-chat-app-plugin-trial
+  cancel-in-progress: true
+
+jobs:
+  trial:
+    name: chat app plugin in the built app on Windows
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+      ORCA_BACKGROUND_LAUNCH: '1'
+
+    steps:
+      - name: Parallelize Windows checkout and MSBuild
+        shell: bash
+        run: |
+          git config --global checkout.workers 0
+          echo 'TrackFileAccess=false' >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare pinned Rust toolchain
+        id: windows-toolchain
+        shell: bash
+        run: node config/scripts/native-build/windows/windows-rust-build-scope.mjs >> "$GITHUB_OUTPUT"
+
+      - uses: ./.github/actions/install-node-dependencies
+        id: deps
+        with:
+          defer-workspace-build: 'true'
+
+      - name: Build internal packages
+        shell: bash
+        run: pnpm run build:packages
+
+      - uses: ./.github/actions/prepare-windows-package-rust
+        with:
+          restore-only: 'true'
+          toolchain: ${{ steps.windows-toolchain.outputs.toolchain }}
+          app-version: ${{ steps.windows-toolchain.outputs.app-version }}
+
+      - name: Build Windows helpers
+        shell: bash
+        run: bash .github/actions/prepare-windows-package-rust/build.sh
+
+      - uses: ./.github/actions/prepare-native-runtime
+        with:
+          native-runtime: node
+          node-version: ${{ steps.deps.outputs.node-version }}
+          persist-native-cache: 'false'
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: config/.bun-version
+          no-cache: true
+
+      - name: Build the app
+        shell: bash
+        env:
+          ORCA_CHAT_APP_PLUGINS: main
+          ORCA_CI_MAIN_SOURCEMAPS: '0'
+        run: |
+          node config/scripts/native-build/node-addons/ensure-native-runtime.mjs --runtime=electron
+          node config/scripts/cli-build/build-cli.mjs
+          node config/scripts/development/launch/run-electron-vite-targets-in-parallel.mjs
+
+      - name: Run the trial
+        shell: bash
+        run: node tests/windows-plugin-trial/start.mjs
